@@ -680,8 +680,8 @@ async def test_no_log_line_ever_carries_the_token(indico_mcp_url, json_log):
 async def test_no_log_line_ever_carries_the_arguments(indico_mcp_url, json_log):
     # Even with every library at DEBUG beforehand (as FASTMCP_LOG_LEVEL=DEBUG
     # sets fastmcp's) and the root raised to DEBUG afterwards, neither the
-    # MCP layers' argument dumps nor httpx's Indico URLs reach the log.
-    for name in ("fastmcp", "mcp", "httpx", "httpcore"):
+    # MCP layers' argument dumps nor httpx2's Indico URLs reach the log.
+    for name in ("fastmcp", "mcp", "httpx2", "httpcore2"):
         logging.getLogger(name).setLevel(logging.DEBUG)
     observability.configure_logging(json_log)
     logging.getLogger().setLevel(logging.DEBUG)
