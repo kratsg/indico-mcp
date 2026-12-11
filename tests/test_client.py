@@ -1,8 +1,8 @@
 import inspect
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 
 from indico_mcp.client import FileTooLargeError, IndicoClient, IndicoError
 from indico_mcp.config import InstanceConfig
@@ -30,7 +30,7 @@ async def anon_client():
 @respx.mock
 async def test_export_sends_token_and_drops_none_params(client):
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(200, json={"results": []})
+        return_value=httpx2.Response(200, json={"results": []})
     )
     assert await client.export("event/1", detail="contributions", limit=None) == {
         "results": []
@@ -43,7 +43,7 @@ async def test_export_sends_token_and_drops_none_params(client):
 @respx.mock
 async def test_no_token_means_no_authorization_header(anon_client):
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(200, json={})
+        return_value=httpx2.Response(200, json={})
     )
     await anon_client.export("event/1")
     assert "Authorization" not in route.calls.last.request.headers
@@ -52,7 +52,7 @@ async def test_no_token_means_no_authorization_header(anon_client):
 @respx.mock
 @pytest.mark.parametrize("status", [401, 403, 404])
 async def test_export_http_errors_keep_status_code(client, status):
-    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(status))
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx2.Response(status))
     with pytest.raises(IndicoError) as exc:
         await client.export("event/1")
     assert exc.value.status_code == status
@@ -61,7 +61,7 @@ async def test_export_http_errors_keep_status_code(client, status):
 @respx.mock
 async def test_export_html_login_page_is_an_error(anon_client):
     respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, text="<html>login</html>", headers={"content-type": "text/html"}
         )
     )
@@ -72,7 +72,7 @@ async def test_export_html_login_page_is_an_error(anon_client):
 @respx.mock
 async def test_network_error_becomes_indico_error(client):
     respx.get(f"{BASE}/export/event/1.json").mock(
-        side_effect=httpx.ConnectError("boom")
+        side_effect=httpx2.ConnectError("boom")
     )
     with pytest.raises(IndicoError, match="Network error"):
         await client.export("event/1")
@@ -81,7 +81,7 @@ async def test_network_error_becomes_indico_error(client):
 @respx.mock
 async def test_api_404_status_code(client):
     # Callers rely on status_code to decide whether to fall back to the export API.
-    respx.get(f"{BASE}/api/search/").mock(return_value=httpx.Response(404))
+    respx.get(f"{BASE}/api/search/").mock(return_value=httpx2.Response(404))
     with pytest.raises(IndicoError) as exc:
         await client.api("search/", q="x")
     assert exc.value.status_code == 404
@@ -93,7 +93,7 @@ async def test_api_404_status_code(client):
 @respx.mock
 async def test_download_relative_url_and_content_disposition(client):
     route = respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200,
             content=b"%PDF",
             headers={
@@ -113,7 +113,7 @@ async def test_download_relative_url_and_content_disposition(client):
 @respx.mock
 async def test_download_filename_falls_back_to_url(client):
     respx.get(f"{BASE}/files/report.pdf").mock(
-        return_value=httpx.Response(200, content=b"x")
+        return_value=httpx2.Response(200, content=b"x")
     )
     result = await client.download(f"{BASE}/files/report.pdf?download=1")
     assert result.filename == "report.pdf"
@@ -130,7 +130,7 @@ async def test_download_filename_falls_back_to_url(client):
 )
 async def test_download_filename_is_reduced_to_basename(client, header_name, expected):
     respx.get(f"{BASE}/f").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200,
             content=b"x",
             headers={"content-disposition": f'attachment; filename="{header_name}"'},
@@ -158,7 +158,7 @@ async def test_download_rejects_other_hosts_without_requesting(client, url):
 async def test_download_non_http_scheme_stays_on_configured_host(client):
     # Anything not starting with http(s):// is treated as a path relative to the
     # configured instance, so it can never reach a local file or another host.
-    route = respx.route(host="indico.example").mock(return_value=httpx.Response(404))
+    route = respx.route(host="indico.example").mock(return_value=httpx2.Response(404))
     with pytest.raises(IndicoError) as exc:
         await client.download("file:///etc/passwd")
     assert exc.value.status_code == 404
@@ -169,13 +169,13 @@ async def test_download_non_http_scheme_stays_on_configured_host(client):
 @respx.mock
 async def test_download_rejects_cross_host_redirect(client):
     respx.get(f"{BASE}/f").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             302,
             headers={"location": "https://evil.example/f"},
         )
     )
     evil = respx.get("https://evil.example/f").mock(
-        return_value=httpx.Response(200, content=b"x")
+        return_value=httpx2.Response(200, content=b"x")
     )
     with pytest.raises(IndicoError, match="redirected"):
         await client.download(f"{BASE}/f")
@@ -184,12 +184,12 @@ async def test_download_rejects_cross_host_redirect(client):
 
 @respx.mock
 async def test_download_size_limit(client):
-    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(200, content=b"x" * 11))
+    respx.get(f"{BASE}/f").mock(return_value=httpx2.Response(200, content=b"x" * 11))
     with pytest.raises(IndicoError, match="size limit"):
         await client.download(f"{BASE}/f", max_size=10)
 
 
-class CountingStream(httpx.AsyncByteStream):
+class CountingStream(httpx2.AsyncByteStream):
     """A response body of `chunks` chunks of `chunk_size` bytes that counts reads."""
 
     def __init__(self, chunks: int, chunk_size: int = 4) -> None:
@@ -207,7 +207,7 @@ class CountingStream(httpx.AsyncByteStream):
 async def test_download_refuses_a_declared_oversize_body_without_reading_it(client):
     body = CountingStream(chunks=250)
     respx.get(f"{BASE}/f").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, headers={"content-length": "1000"}, stream=body
         )
     )
@@ -222,7 +222,7 @@ async def test_download_stops_reading_an_undeclared_body_once_past_the_limit(cli
     # No Content-Length (chunked transfer): the limit must cap what is read,
     # not only what is returned (AF guide B1).
     body = CountingStream(chunks=10_000)
-    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(200, stream=body))
+    respx.get(f"{BASE}/f").mock(return_value=httpx2.Response(200, stream=body))
     with pytest.raises(FileTooLargeError, match="size limit") as exc:
         await client.download(f"{BASE}/f", max_size=10)
     assert body.read == 3  # 12 bytes read, the first point past 10
@@ -235,7 +235,7 @@ async def test_download_reads_only_the_start_of_a_large_error_body(client):
     # An error response is read to look for Indico's OAuth error, but a huge
     # error body must not be held whole either: the size cap covers it too.
     body = CountingStream(chunks=100_000, chunk_size=1024)
-    respx.get(f"{BASE}/f").mock(return_value=httpx.Response(500, stream=body))
+    respx.get(f"{BASE}/f").mock(return_value=httpx2.Response(500, stream=body))
     with pytest.raises(IndicoError, match="HTTP 500") as exc:
         await client.download(f"{BASE}/f", max_size=10)
     assert exc.value.status_code == 500
@@ -253,7 +253,7 @@ async def test_download_finds_an_oauth_error_near_the_end_of_a_large_page(client
     )
     assert 94_000 < len(html) < 96_000
     respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             400, text=html, headers={"content-type": "text/html; charset=utf-8"}
         )
     )
@@ -267,7 +267,7 @@ async def test_download_finds_an_oauth_error_near_the_end_of_a_large_page(client
 async def test_download_size_limit_error_carries_the_file_metadata(client):
     # A caller that refuses the content can still tell the user what the file is.
     respx.get(f"{BASE}/event/1/attachments/2/3/talk.pdf").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, content=b"x" * 11, headers={"content-type": "application/pdf"}
         )
     )
@@ -291,7 +291,7 @@ async def test_token_provider_is_consulted_on_every_request():
         token_provider=lambda: next(tokens),
     )
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(200, json={})
+        return_value=httpx2.Response(200, json={})
     )
     await c.export("event/1")
     await c.export("event/1")
@@ -320,7 +320,7 @@ async def test_token_provider_applies_to_every_request_kind(method, path, url):
         InstanceConfig(name="default", base_url=BASE, token=None),
         token_provider=lambda: "carol",
     )
-    route = respx.get(url).mock(return_value=httpx.Response(200, json={}))
+    route = respx.get(url).mock(return_value=httpx2.Response(200, json={}))
     await getattr(c, method)(path)
     await c.aclose()
     assert route.calls.last.request.headers["Authorization"] == "Bearer carol"
@@ -333,7 +333,7 @@ async def test_token_provider_applies_to_post_form():
         token_provider=lambda: "dave",
     )
     route = respx.post(f"{BASE}/api/roomBooking/bookRoom.json").mock(
-        return_value=httpx.Response(200, json={})
+        return_value=httpx2.Response(200, json={})
     )
     await c.post_form("roomBooking/bookRoom.json", a=1)
     await c.aclose()
@@ -350,7 +350,7 @@ async def test_cookies_set_for_one_caller_are_not_sent_for_the_next():
         token_provider=lambda: next(tokens),
     )
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, json={}, headers={"set-cookie": "indico_session=alice-session; Path=/"}
         )
     )
@@ -363,11 +363,11 @@ async def test_cookies_set_for_one_caller_are_not_sent_for_the_next():
 # --- OAuth errors from the export API ----------------------------------------
 
 
-def _oauth_error_page(error: str, description: str) -> httpx.Response:
+def _oauth_error_page(error: str, description: str) -> httpx2.Response:
     # Indico's export API answers a token it refuses with HTTP 400 and its
     # generic HTML error page, not 401 with JSON.
     html = f"<html><body><p>OAuth error: {error}: {description}</p></body></html>"
-    return httpx.Response(
+    return httpx2.Response(
         400, text=html, headers={"content-type": "text/html; charset=utf-8"}
     )
 
@@ -400,9 +400,9 @@ async def test_export_names_the_missing_scope(client):
 
 def _oauth_error_json(
     error: str, description: str, key: str = "error_description"
-) -> httpx.Response:
+) -> httpx2.Response:
     # Other Indico versions answer with a JSON body instead of the HTML page.
-    return httpx.Response(400, json={"error": error, key: description})
+    return httpx2.Response(400, json={"error": error, key: description})
 
 
 # Every request path, so each one is checked to go through the same error handling.
@@ -486,7 +486,7 @@ async def test_post_form_insufficient_scope_names_the_write_scope(client):
 @respx.mock
 async def test_json_error_message_without_oauth_code_is_surfaced(client):
     respx.get(f"{BASE}/api/search/").mock(
-        return_value=httpx.Response(422, json={"message": "Invalid query"})
+        return_value=httpx2.Response(422, json={"message": "Invalid query"})
     )
     with pytest.raises(IndicoError, match=r"HTTP 422.*Invalid query") as exc:
         await client.api("search/")
@@ -498,7 +498,7 @@ async def test_json_error_message_without_oauth_code_is_surfaced(client):
 async def test_api_endpoint_absent_says_rest_may_be_disabled(client, status):
     # indico.cern.ch answers 405 with an HTML page on /api/search/.
     respx.get(f"{BASE}/api/search/").mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             status,
             text="<html>Method Not Allowed</html>",
             headers={"content-type": "text/html"},
@@ -518,7 +518,7 @@ async def test_api_endpoint_absent_says_rest_may_be_disabled(client, status):
 async def test_every_path_says_when_no_token_is_configured(
     anon_client, method, url, call
 ):
-    respx.route(method=method, url=url).mock(return_value=httpx.Response(401))
+    respx.route(method=method, url=url).mock(return_value=httpx2.Response(401))
     with pytest.raises(IndicoError, match="No token is configured") as exc:
         await call(anon_client)
     assert exc.value.status_code == 401
@@ -526,7 +526,7 @@ async def test_every_path_says_when_no_token_is_configured(
 
 @respx.mock
 async def test_a_refused_token_is_not_reported_as_missing(client):
-    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx2.Response(401))
     with pytest.raises(IndicoError, match="Indico rejected the token") as exc:
         await client.export("event/1")
     assert "No token is configured" not in str(exc.value)
@@ -536,7 +536,7 @@ async def test_a_refused_token_is_not_reported_as_missing(client):
 async def test_default_hints_do_not_assume_a_configuration_mode(anon_client):
     # The same client serves stdio (INDICO_TOKEN) and HTTP mode (a per-caller
     # token), so the default hint must not name either mechanism.
-    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx.Response(401))
+    respx.get(f"{BASE}/export/event/1.json").mock(return_value=httpx2.Response(401))
     with pytest.raises(IndicoError) as exc:
         await anon_client.export("event/1")
     assert "INDICO_TOKEN" not in str(exc.value)
@@ -575,12 +575,12 @@ def test_credential_hint_is_keyword_only():
 async def test_a_token_sent_per_request_is_not_reported_as_missing(anon_client):
     # The client has no default Authorization header here; the token is added
     # to each request, as a per-caller token provider does.
-    async def add_token(request: httpx.Request) -> None:
+    async def add_token(request: httpx2.Request) -> None:
         request.headers["Authorization"] = "Bearer per-request"
 
     anon_client._http.event_hooks["request"].append(add_token)
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(401)
+        return_value=httpx2.Response(401)
     )
     with pytest.raises(IndicoError, match="Indico rejected the token") as exc:
         await anon_client.export("event/1")
@@ -591,17 +591,17 @@ async def test_a_token_sent_per_request_is_not_reported_as_missing(anon_client):
 @pytest.mark.parametrize(
     "resp",
     [
-        httpx.Response(
+        httpx2.Response(
             400, json={"error": "insufficient_scope", "error_description": "more"}
         ),
-        httpx.Response(
+        httpx2.Response(
             200, text="<html></html>", headers={"content-type": "text/html"}
         ),
     ],
     ids=["insufficient_scope", "html"],
 )
 async def test_an_unknown_scope_is_named_verbatim(client, resp):
-    resp.request = httpx.Request(
+    resp.request = httpx2.Request(
         "GET", f"{BASE}/export/event/1.json", headers={"Authorization": "Bearer secret"}
     )
     with pytest.raises(IndicoError, match="'read:everything' scope"):
@@ -611,9 +611,9 @@ async def test_an_unknown_scope_is_named_verbatim(client, resp):
 # --- error categories (AF guide E2, E3) ---------------------------------------
 
 
-def _with_request(resp: httpx.Response, *, token: bool = True) -> httpx.Response:
+def _with_request(resp: httpx2.Response, *, token: bool = True) -> httpx2.Response:
     headers = {"Authorization": "Bearer secret"} if token else {}
-    resp.request = httpx.Request("GET", f"{BASE}/export/event/1.json", headers=headers)
+    resp.request = httpx2.Request("GET", f"{BASE}/export/event/1.json", headers=headers)
     return resp
 
 
@@ -627,30 +627,30 @@ def _with_request(resp: httpx.Response, *, token: bool = True) -> httpx.Response
             id="oauth-invalid",
         ),
         pytest.param(
-            httpx.Response(400, json={"error": "insufficient_scope"}),
+            httpx2.Response(400, json={"error": "insufficient_scope"}),
             True,
             "insufficient_scope",
             id="oauth-scope",
         ),
-        pytest.param(httpx.Response(401), True, "token_rejected", id="401-token"),
-        pytest.param(httpx.Response(401), False, "auth_required", id="401-anon"),
-        pytest.param(httpx.Response(403), True, "forbidden", id="403-token"),
-        pytest.param(httpx.Response(403), False, "auth_required", id="403-anon"),
-        pytest.param(httpx.Response(404), True, "not_found", id="404"),
-        pytest.param(httpx.Response(405), True, "not_found", id="405"),
-        pytest.param(httpx.Response(400), True, "invalid_argument", id="400"),
-        pytest.param(httpx.Response(429), True, "rate_limited", id="429"),
-        pytest.param(httpx.Response(500), True, "upstream_error", id="500"),
-        pytest.param(httpx.Response(503), True, "upstream_unavailable", id="503"),
-        pytest.param(httpx.Response(418), True, "upstream_error", id="418"),
+        pytest.param(httpx2.Response(401), True, "token_rejected", id="401-token"),
+        pytest.param(httpx2.Response(401), False, "auth_required", id="401-anon"),
+        pytest.param(httpx2.Response(403), True, "forbidden", id="403-token"),
+        pytest.param(httpx2.Response(403), False, "auth_required", id="403-anon"),
+        pytest.param(httpx2.Response(404), True, "not_found", id="404"),
+        pytest.param(httpx2.Response(405), True, "not_found", id="405"),
+        pytest.param(httpx2.Response(400), True, "invalid_argument", id="400"),
+        pytest.param(httpx2.Response(429), True, "rate_limited", id="429"),
+        pytest.param(httpx2.Response(500), True, "upstream_error", id="500"),
+        pytest.param(httpx2.Response(503), True, "upstream_unavailable", id="503"),
+        pytest.param(httpx2.Response(418), True, "upstream_error", id="418"),
         pytest.param(
-            httpx.Response(200, text="<html/>", headers={"content-type": "text/html"}),
+            httpx2.Response(200, text="<html/>", headers={"content-type": "text/html"}),
             False,
             "auth_required",
             id="html-anon",
         ),
         pytest.param(
-            httpx.Response(200, text="<html/>", headers={"content-type": "text/html"}),
+            httpx2.Response(200, text="<html/>", headers={"content-type": "text/html"}),
             True,
             "insufficient_scope",
             id="html-token",
@@ -679,7 +679,7 @@ async def test_a_403_with_a_token_gets_the_token_fix_hint():
     try:
         with pytest.raises(IndicoError) as exc:
             c._raise_for_indico_error(
-                _with_request(httpx.Response(403)), "event 1", scope="read:legacy_api"
+                _with_request(httpx2.Response(403)), "event 1", scope="read:legacy_api"
             )
     finally:
         await c.aclose()
@@ -690,12 +690,14 @@ async def test_a_403_with_a_token_gets_the_token_fix_hint():
 @pytest.mark.parametrize("status", [429, 502, 503, 504])
 async def test_transient_statuses_say_the_call_may_be_retried(client, status):
     with pytest.raises(IndicoError, match="retry") as exc:
-        client._raise_for_indico_error(_with_request(httpx.Response(status)), "event 1")
+        client._raise_for_indico_error(
+            _with_request(httpx2.Response(status)), "event 1"
+        )
     assert exc.value.status_code == status
 
 
 async def test_rate_limit_names_indicos_retry_after(client):
-    resp = _with_request(httpx.Response(429, headers={"retry-after": "30"}))
+    resp = _with_request(httpx2.Response(429, headers={"retry-after": "30"}))
     with pytest.raises(IndicoError, match="30 seconds"):
         client._raise_for_indico_error(resp, "event 1")
 
@@ -706,7 +708,7 @@ async def test_every_path_classifies_a_network_error_as_transient(
     client, method, url, call, monkeypatch
 ):
     monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
-    respx.route(method=method, url=url).mock(side_effect=httpx.ConnectError("boom"))
+    respx.route(method=method, url=url).mock(side_effect=httpx2.ConnectError("boom"))
     with pytest.raises(IndicoError, match="retry") as exc:
         await call(client)
     assert exc.value.category == "upstream_unavailable"
@@ -715,7 +717,7 @@ async def test_every_path_classifies_a_network_error_as_transient(
 @respx.mock
 async def test_a_timeout_is_classified_as_transient(client, monkeypatch):
     monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
-    respx.get(f"{BASE}/export/event/1.json").mock(side_effect=httpx.ReadTimeout(""))
+    respx.get(f"{BASE}/export/event/1.json").mock(side_effect=httpx2.ReadTimeout(""))
     with pytest.raises(IndicoError, match="ReadTimeout") as exc:
         await client.export("event/1")
     assert exc.value.category == "upstream_unavailable"
@@ -731,11 +733,11 @@ READ_PATHS = [p for p in REQUEST_PATHS if p.id in {"export", "api", "get"}]
 @pytest.mark.parametrize(
     "first",
     [
-        httpx.ConnectError("reset"),
-        httpx.RemoteProtocolError("closed"),
-        httpx.Response(502),
-        httpx.Response(503),
-        httpx.Response(504),
+        httpx2.ConnectError("reset"),
+        httpx2.RemoteProtocolError("closed"),
+        httpx2.Response(502),
+        httpx2.Response(503),
+        httpx2.Response(504),
     ],
     ids=["connect", "closed", "502", "503", "504"],
 )
@@ -744,7 +746,7 @@ async def test_a_read_is_retried_once_after_a_transient_failure(
 ):
     monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
     route = respx.route(method=method, url=url).mock(
-        side_effect=[first, httpx.Response(200, json={"ok": True})]
+        side_effect=[first, httpx2.Response(200, json={"ok": True})]
     )
     assert await call(client) == {"ok": True}
     assert route.call_count == 2
@@ -754,7 +756,7 @@ async def test_a_read_is_retried_once_after_a_transient_failure(
 async def test_a_read_is_retried_at_most_once(client, monkeypatch):
     monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
     route = respx.get(f"{BASE}/export/event/1.json").mock(
-        return_value=httpx.Response(503)
+        return_value=httpx2.Response(503)
     )
     with pytest.raises(IndicoError) as exc:
         await client.export("event/1")
@@ -766,10 +768,10 @@ async def test_a_read_is_retried_at_most_once(client, monkeypatch):
 @pytest.mark.parametrize(
     "first",
     [
-        httpx.Response(429),
-        httpx.Response(500),
-        httpx.Response(404),
-        httpx.ReadTimeout(""),
+        httpx2.Response(429),
+        httpx2.Response(500),
+        httpx2.Response(404),
+        httpx2.ReadTimeout(""),
     ],
     ids=["429", "500", "404", "read-timeout"],
 )
@@ -787,13 +789,15 @@ async def test_a_read_is_not_retried_when_a_repeat_would_not_help(
 
 @respx.mock
 @pytest.mark.parametrize(
-    "first", [httpx.ConnectError("reset"), httpx.Response(503)], ids=["connect", "503"]
+    "first",
+    [httpx2.ConnectError("reset"), httpx2.Response(503)],
+    ids=["connect", "503"],
 )
 async def test_a_booking_is_never_retried(client, first, monkeypatch):
     # A repeated POST could create a second booking (AF guide E3, A2).
     monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
     route = respx.post(f"{BASE}/api/roomBooking/bookRoom.json").mock(
-        side_effect=[first, httpx.Response(200, json={})]
+        side_effect=[first, httpx2.Response(200, json={})]
     )
     with pytest.raises(IndicoError):
         await client.post_form("roomBooking/bookRoom.json")
@@ -804,7 +808,7 @@ async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
     # Only gateway answers (502/503/504) and lost connections are retried and
     # called transient; a 500 from Indico itself is not (AF guide E3).
     with pytest.raises(IndicoError) as exc:
-        client._raise_for_indico_error(_with_request(httpx.Response(500)), "event 1")
+        client._raise_for_indico_error(_with_request(httpx2.Response(500)), "event 1")
     assert exc.value.category == "upstream_error"
     assert "retry" not in str(exc.value)
 
@@ -830,7 +834,7 @@ async def test_a_success_that_is_not_json_is_an_upstream_error(
     client, method, url, call
 ):
     respx.route(method=method, url=url).mock(
-        return_value=httpx.Response(
+        return_value=httpx2.Response(
             200, text="not json", headers={"content-type": "application/json"}
         )
     )

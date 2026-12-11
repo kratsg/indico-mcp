@@ -18,9 +18,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
+import httpx2
+import httpx2_respx as respx
 import pytest
-import respx
 from _servers import free_port, serve
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
@@ -197,11 +197,11 @@ def indico_mcp_read_only_url(monkeypatch, fake_indico) -> Iterator[str]:
         yield f"http://127.0.0.1:{port}"
 
 
-async def _post_initialize(url: str, token: str | None) -> httpx.Response:
+async def _post_initialize(url: str, token: str | None) -> httpx2.Response:
     headers = dict(MCP_HEADERS)
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         return await http.post(f"{url}/mcp", json=INITIALIZE, headers=headers)
 
 
@@ -301,7 +301,7 @@ async def test_concurrency_is_bounded_per_indico_user_not_per_token(
 
 
 async def test_healthz_needs_no_token(indico_mcp_url):
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         resp = await http.get(f"{indico_mcp_url}/healthz")
     assert resp.status_code == 200
 
@@ -313,7 +313,7 @@ async def test_no_verified_caller_never_falls_back_to_an_anonymous_request():
     # would silently return public-only data instead of failing; the token
     # provider must refuse rather than return None.
     route = respx.get("https://indico.example/export/event/1.json").mock(
-        return_value=httpx.Response(200, json={"results": []})
+        return_value=httpx2.Response(200, json={"results": []})
     )
     client = IndicoClient(
         InstanceConfig("default", "https://indico.example", None), server._caller_token
@@ -599,7 +599,7 @@ async def test_whoami_finding_the_token_revoked_evicts_it(indico_mcp_url, fake_i
         "method": "tools/call",
         "params": {"name": "whoami", "arguments": {}},
     }
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         resp = await http.post(f"{indico_mcp_url}/mcp", json=call, headers=headers)
     assert resp.status_code == 200
     [data] = [line[5:] for line in resp.text.splitlines() if line.startswith("data:")]
@@ -695,11 +695,11 @@ async def test_no_log_line_ever_carries_the_arguments(indico_mcp_url, json_log):
 
 
 async def test_a_successful_health_probe_writes_no_line(indico_mcp_url, json_log):
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         for _ in range(3):
             await http.get(f"{indico_mcp_url}/healthz")
-    # The test's own client logs its requests through httpx; the server must not.
-    server_lines = [e for e in _entries(json_log) if e["logger"] != "httpx"]
+    # The test's own client logs its requests through httpx2; the server must not.
+    server_lines = [e for e in _entries(json_log) if e["logger"] != "httpx2"]
     assert not [e for e in server_lines if "/healthz" in json.dumps(e)]
 
 
@@ -721,7 +721,7 @@ async def test_the_token_checks_lines_carry_the_request_id(indico_mcp_url, json_
         "Authorization": "Bearer revoked-token",
         "X-Request-ID": "r-6",
     }
-    async with httpx.AsyncClient() as http:
+    async with httpx2.AsyncClient() as http:
         resp = await http.post(
             f"{indico_mcp_url}/mcp", json=INITIALIZE, headers=headers
         )
