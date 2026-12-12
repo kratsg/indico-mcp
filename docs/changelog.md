@@ -94,6 +94,18 @@ outputs changed shape in #20, #21 and #22.
 - Concurrent tool calls are limited per caller (4) and per server process (16).
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
 
+### Other changes to tool results
+
+- `get_category_contributions` orders events that start at the same time by
+  event ID, so its pages keep one order across calls. When 50 or more events
+  share one start time, the page that reads them has `truncated: true`, no
+  `total`, and a `note` naming that start time, as some of those events may be
+  missing or repeated (#45).
+- `find_events_by_title`, `search_category_events` and
+  `search_events_by_keyword` page through Indico's own order. A page with more
+  to come adds a sentence to its `note` saying that events tied in that order
+  can be repeated or skipped where pages meet (#45).
+
 ### Helm chart version
 
 `indicoMcp.version` defaults to `"0.0.0"` in the chart's `values.yaml`.
