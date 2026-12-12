@@ -652,6 +652,30 @@ async def test_download_rejects_plain_http_on_an_https_instance(client, url):
 
 
 @respx.mock
+async def test_download_rejects_a_malformed_port_without_requesting(client):
+    with pytest.raises(IndicoError, match="does not match") as exc:
+        await client.download(
+            "https://indico.example:abc/category/5/attachments/2/3/a.pdf"
+        )
+    assert exc.value.category == "invalid_argument"
+    assert not respx.calls
+
+
+@respx.mock
+async def test_download_filename_needs_a_filename_parameter(client):
+    # "filename=" inside another parameter's quoted value names no file.
+    url = f"{BASE}/category/5/attachments/2/3/talk.pdf"
+    respx.get(url).mock(
+        return_value=httpx.Response(
+            200,
+            content=b"%PDF",
+            headers={"content-disposition": 'inline; title="filename=evil.sh"'},
+        )
+    )
+    assert (await client.download(url)).filename == "download"
+
+
+@respx.mock
 async def test_download_rejects_https_on_port_80_of_an_http_instance():
     c = IndicoClient(
         InstanceConfig(name="default", base_url="http://indico.example", token="t")
