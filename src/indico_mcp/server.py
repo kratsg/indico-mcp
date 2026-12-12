@@ -125,7 +125,12 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.types import ASGIApp
 
-load_dotenv()
+# Only the working directory's .env is read: python-dotenv's default search
+# starts at this module's install location, and an upward search could pick up
+# an ancestor's file (e.g. ~/.env) whose INDICO_BASE_URL would decide where
+# callers' tokens are sent. Variables already in the environment win
+# (override=False), so a deployment's settings cannot be replaced by a file.
+load_dotenv(Path.cwd() / ".env", override=False)
 
 # ---------------------------------------------------------------------------
 # Application lifecycle
@@ -226,6 +231,7 @@ async def lifespan(_server: FastMCP) -> AsyncIterator[None]:
                 _config.get(name),
                 token_provider,
                 credential_hint=_credential_hint(_config.get(name)),
+                request_timeout=_config.request_timeout,
             )
             for name in _config.instance_names
         }
