@@ -94,6 +94,19 @@ outputs changed shape in #20, #21 and #22.
 - Concurrent tool calls are limited per caller (4) and per server process (16).
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
 
+### Attachment downloads
+
+- Protected event attachments download with a Classic API token. With a token,
+  `download_attachment` and `get_attachment_content` fetch an event attachment
+  from Indico's Classic API file export first, and from its display URL only
+  when the export answers HTTP 400 (a token with only the "Everything" scopes).
+- Anonymous callers, and category attachments, use the attachment's display URL.
+- An HTML answer without `Content-Disposition`, or a redirect through Indico's
+  login page, is reported as `[auth_required]` with the URL to open in a
+  browser.
+- Download URLs must match the configured instance's scheme as well as its host
+  and port.
+
 ### Helm chart version
 
 `indicoMcp.version` defaults to `"0.0.0"` in the chart's `values.yaml`.
