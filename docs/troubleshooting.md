@@ -48,18 +48,18 @@ The categories are stable, so clients, gateway audits and log queries can count
 failures by category without parsing the prose. The same category appears as
 `error_category` on the server's `tool.call` log line in HTTP mode.
 
-| Category               | Meaning                                                                                                             | What to do                                                                                                |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| `not_found`            | The ID, name or endpoint does not exist on this instance                                                            | Check the ID (`search_categories`, `find_events_by_title`); for an `/api/` endpoint, see below            |
-| `invalid_argument`     | The arguments passed the schema but cannot be served as given, including an `instance` that is not configured       | Read the message and change the arguments (`list_instances` names the instances); do not repeat unchanged |
-| `auth_required`        | The content needs a token and none was sent                                                                         | Configure a token (stdio) or send one (HTTP)                                                              |
-| `token_rejected`       | Indico refused the token: invalid, expired or revoked                                                               | Create a new token, or re-link the account at your gateway                                                |
-| `insufficient_scope`   | The token is valid but lacks the scope the request needs                                                            | Add the scope named in the message, usually `read:legacy_api`; see [Tokens](configuration.md#tokens)      |
-| `forbidden`            | Indico refused the token's owner access to this content                                                             | Ask the content's owner for access, or check the token's scopes; repeating will not help                  |
-| `upstream_unavailable` | Indico could not be reached, or a gateway in front of it answered 502, 503 or 504                                   | Retry after a few seconds (reads were already retried once)                                               |
-| `rate_limited`         | Indico answered 429, or this server's concurrency limit was reached                                                 | Retry after a pause (the message gives Indico's `Retry-After` when there is one)                          |
-| `too_large`            | A record or file is over a size limit                                                                               | Use paging, or open the file's URL in a browser                                                           |
-| `upstream_error`       | Indico failed in a way a retry will not fix: its own HTTP 500 (or another 5xx), or a success whose body is not JSON | Read the message; report it if it persists. Not retried                                                   |
+| Category               | Meaning                                                                                                                                                                                                                                                                              | What to do                                                                                                |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| `not_found`            | The ID, name or endpoint does not exist on this instance                                                                                                                                                                                                                             | Check the ID (`search_categories`, `find_events_by_title`); for an `/api/` endpoint, see below            |
+| `invalid_argument`     | The arguments passed the schema but cannot be served as given, including an `instance` that is not configured                                                                                                                                                                        | Read the message and change the arguments (`list_instances` names the instances); do not repeat unchanged |
+| `auth_required`        | The content needs a token and none was sent                                                                                                                                                                                                                                          | Configure a token (stdio) or send one (HTTP)                                                              |
+| `token_rejected`       | Indico refused the token: invalid, expired or revoked                                                                                                                                                                                                                                | Create a new token, or re-link the account at your gateway                                                |
+| `insufficient_scope`   | The token is valid but lacks the scope the request needs                                                                                                                                                                                                                             | Add the scope named in the message, usually `read:legacy_api`; see [Tokens](configuration.md#tokens)      |
+| `forbidden`            | Indico refused the token's owner access to this content                                                                                                                                                                                                                              | Ask the content's owner for access, or check the token's scopes; repeating will not help                  |
+| `upstream_unavailable` | Indico could not be reached, a gateway in front of it answered 502, 503 or 504, or Indico did not answer within `INDICO_REQUEST_TIMEOUT` ("Indico at <url> did not answer within 60 s."; for a file, "The file at <url> was too slow to fetch: Indico did not send it within 60 s.") | Retry after a few seconds (reads were already retried once)                                               |
+| `rate_limited`         | Indico answered 429, or this server's concurrency limit was reached                                                                                                                                                                                                                  | Retry after a pause (the message gives Indico's `Retry-After` when there is one)                          |
+| `too_large`            | A record or file is over a size limit                                                                                                                                                                                                                                                | Use paging, or open the file's URL in a browser                                                           |
+| `upstream_error`       | Indico failed in a way a retry will not fix: its own HTTP 500 (or another 5xx), or a success whose body is not JSON                                                                                                                                                                  | Read the message; report it if it persists. Not retried                                                   |
 
 `upstream_unavailable` and `rate_limited` are transient. For the four
 token-related categories, run `whoami` before anything else.
@@ -79,16 +79,42 @@ Indico's export API, which nearly every tool uses. Create a token with **Classic
 API (read only)** ticked. `whoami` shows `export_api: insufficient_scope` in
 this case.
 
-### "REST API is disabled" or `not_found` from an `/api/` endpoint
+### Errors from the web endpoints
 
-Some tools call Indico web or REST endpoints (`/category/<id>/info`,
-`/search/api/search`, `/category/search`) that an older Indico or a locked-down
-instance may not offer. A 404 or 405 from `/api/` comes back as `[not_found]`
-with "The endpoint is absent on this Indico version, or its REST API is
-disabled." The export API keeps working: `browse_category` finds subcategories
-from event metadata, `search_events_by_keyword` falls back to the export title
-search, and `list_category_info` falls back to the export when the info endpoint
-answers 405.
+Three tools call Indico web endpoints, which an older or locked-down Indico may
+not offer. Each tool handles a missing or refusing endpoint in its own way:
+
+- `list_category_info` calls `/category/<id>/info`. A 404 means the category
+  does not exist:
+  `[not_found] Category 42 not found; use search_categories to find the ID.` A
+  403 gives
+  `Category 42 is protected or the token lacks access (category info needs a token with the read:everything scope).`,
+  as `[forbidden]`, as `[auth_required]` with no token, or as
+  `[insufficient_scope]` when Indico's 403 says the token lacks a scope. That
+  last one is what a Classic API token without `read:everything` gets on this
+  route. Without a token, Indico often answers a protected category with its
+  login page, which the tool reports as
+  `[auth_required] Indico returned an HTML page instead of JSON for endpoint 'category/42/info', probably a login page. ...`.
+  On a 405 the tool falls back to the export API and returns only `event_count`,
+  with the note "Full category metadata not available on this instance. Use
+  search_category_events to list events."
+- `search_events_by_keyword` calls `/search/api/search`. On a 403, 404 or 405 it
+  switches to the export title search without reporting anything. An error you
+  see then comes from the export call and names it, for example
+  `[not_found] Indico has no export resource 'event/search/ICHEP%202024' (HTTP 404). ...`.
+- `search_categories` calls `/category/search` and has no fallback. A 404 or 405
+  reads `[not_found] Indico has no endpoint 'category/search' (HTTP 404). ...`
+  and a 403 reads
+  `[forbidden] Indico denied access to endpoint 'category/search' (HTTP 403): the token's owner may lack permission. ...`.
+  When the 403 says the token lacks a scope (a Classic API token without
+  `read:everything`), it reads
+  `[insufficient_scope] Indico rejected the token: insufficient_scope: <Indico's description>. ...`,
+  followed by how to get a working token. `browse_category` and
+  `list_category_info` also walk the category tree.
+
+The text "The endpoint is absent on this Indico version, or its REST API is
+disabled." is added only to a 404 or 405 from an endpoint under `/api/`. Of the
+tools, only `book_room` (`/api/roomBooking/bookRoom.json`) can return it.
 
 ### Protected categories and events
 

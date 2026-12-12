@@ -1,11 +1,16 @@
+import asyncio
 import inspect
 
 import httpx
 import pytest
 import respx
 
-from indico_mcp.client import FileTooLargeError, IndicoClient, IndicoError
-from indico_mcp.config import InstanceConfig
+from indico_mcp.client import (
+    FileTooLargeError,
+    IndicoClient,
+    IndicoError,
+)
+from indico_mcp.config import DEFAULT_REQUEST_TIMEOUT, InstanceConfig
 
 BASE = "https://indico.example"
 
@@ -1114,11 +1119,13 @@ READ_PATHS = [p for p in REQUEST_PATHS if p.id in {"export", "api", "get"}]
     [
         httpx.ConnectError("reset"),
         httpx.RemoteProtocolError("closed"),
+        httpx.ReadError("reset by peer"),
+        httpx.WriteError("broken pipe"),
         httpx.Response(502),
         httpx.Response(503),
         httpx.Response(504),
     ],
-    ids=["connect", "closed", "502", "503", "504"],
+    ids=["connect", "closed", "read-reset", "write-reset", "502", "503", "504"],
 )
 async def test_a_read_is_retried_once_after_a_transient_failure(
     client, method, url, call, first, monkeypatch
@@ -1168,7 +1175,14 @@ async def test_a_read_is_not_retried_when_a_repeat_would_not_help(
 
 @respx.mock
 @pytest.mark.parametrize(
-    "first", [httpx.ConnectError("reset"), httpx.Response(503)], ids=["connect", "503"]
+    "first",
+    [
+        httpx.ConnectError("reset"),
+        httpx.ReadError("reset by peer"),
+        httpx.WriteError("broken pipe"),
+        httpx.Response(503),
+    ],
+    ids=["connect", "read-reset", "write-reset", "503"],
 )
 async def test_a_booking_is_never_retried(client, first, monkeypatch):
     # A repeated POST could create a second booking (AF guide E3, A2).
@@ -1179,6 +1193,127 @@ async def test_a_booking_is_never_retried(client, first, monkeypatch):
     with pytest.raises(IndicoError):
         await client.post_form("roomBooking/bookRoom.json")
     assert route.call_count == 1
+
+
+@pytest.fixture
+async def short_budget_client(monkeypatch):
+    # A client whose overall request budget is short; a retry needs a connect
+    # timeout plus the pause left in it.
+    monkeypatch.setattr("indico_mcp.client._RETRY_DELAY_SECONDS", 0)
+    monkeypatch.setattr("indico_mcp.client._TIMEOUT", httpx.Timeout(15.0, connect=0.5))
+    c = IndicoClient(
+        InstanceConfig(name="default", base_url=BASE, token="secret"),
+        request_timeout=1.0,
+    )
+    yield c
+    await c.aclose()
+
+
+def test_each_step_has_its_own_timeout(client):
+    # 5 s per connect step (TCP, then TLS), 45 s per wait for data: a cold
+    # export of a large category on indico.cern.ch takes 16-19 s to its first
+    # byte.
+    assert client._http.timeout == httpx.Timeout(45.0, connect=5.0)
+
+
+def test_the_request_budget_defaults_to_60_seconds(client):
+    assert client.request_timeout == DEFAULT_REQUEST_TIMEOUT == 60.0
+
+
+@respx.mock
+async def test_a_late_gateway_error_is_not_retried(short_budget_client):
+    # A 503 that arrives after most of the budget leaves no time for a second
+    # attempt, so the first failure is reported instead.
+    client = short_budget_client
+
+    async def late_503(_request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.6)
+        return httpx.Response(503)
+
+    route = respx.get(f"{BASE}/export/event/1.json").mock(side_effect=late_503)
+    with pytest.raises(IndicoError) as exc:
+        await asyncio.wait_for(client.export("event/1"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert route.call_count == 1
+
+
+class TricklingStream(httpx.AsyncByteStream):
+    """A body that sends a byte every 50 ms and never ends."""
+
+    async def __aiter__(self):
+        while True:
+            await asyncio.sleep(0.05)
+            yield b"x"
+
+
+@respx.mock
+async def test_a_trickling_answer_is_cut_off_at_the_request_budget(
+    short_budget_client,
+):
+    # Each chunk arrives well within the per-read timeout, so only the overall
+    # budget stops it.
+    client = short_budget_client
+    respx.get(f"{BASE}/export/event/1.json").mock(
+        return_value=httpx.Response(200, stream=TricklingStream())
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(IndicoError, match="retry") as exc:
+        await asyncio.wait_for(client.export("event/1"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert loop.time() - started < 2.0
+
+
+@respx.mock
+async def test_a_trickling_download_is_cut_off_at_the_request_budget(
+    short_budget_client,
+):
+    # A download streams its body, so it needs the same overall bound as a
+    # read; it is never retried.
+    client = short_budget_client
+    route = respx.get(f"{BASE}/f").mock(
+        return_value=httpx.Response(200, stream=TricklingStream())
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(IndicoError, match="browser") as exc:
+        await asyncio.wait_for(client.download(f"{BASE}/f"), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert "try again" in str(exc.value)
+    assert loop.time() - started < 2.0
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_an_export_and_its_fallback_share_one_request_budget(
+    short_budget_client,
+):
+    # A slow export refusal followed by a slow display answer must be cut off
+    # at the single budget, not given a fresh one for the fallback.
+    client = short_budget_client
+    requested: list[str] = []
+
+    def slow(response: httpx.Response):
+        async def answer(request: httpx.Request) -> httpx.Response:
+            requested.append(request.url.path)
+            await asyncio.sleep(0.7)
+            return response
+
+        return answer
+
+    respx.get(EXPORT_URL).mock(side_effect=slow(EXPORT_WRONG_SCOPE))
+    respx.get(DISPLAY_URL).mock(side_effect=slow(PDF_RESPONSE))
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.raises(IndicoError, match="too slow") as exc:
+        await asyncio.wait_for(client.download(DISPLAY_URL), 5)
+    assert exc.value.category == "upstream_unavailable"
+    assert loop.time() - started < 1.3
+    # The fallback started, and nothing was retried.
+    assert requested == [
+        "/export/event/1/material/2/3.bin",
+        "/event/1/attachments/2/3/talk.pdf",
+    ]
 
 
 async def test_a_500_is_indicos_answer_and_says_nothing_of_retrying(client):
