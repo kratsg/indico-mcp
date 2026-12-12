@@ -94,6 +94,16 @@ outputs changed shape in #20, #21 and #22.
 - Concurrent tool calls are limited per caller (4) and per server process (16).
 - A Helm chart in `charts/indico-mcp`. See [Deploying with Helm](helm.md).
 
+### Other changes to tool results
+
+- `list_category_info` falls back to the export API when Indico's 403 says the
+  token lacks the `read:everything` scope (`insufficient_scope`), as a Classic
+  API token gets. The fallback counts at most the first 100 events, and the new
+  optional field `event_count_is_lower_bound` is `true` when visible events
+  exist past them (#41).
+- `search_events_by_keyword`'s fallback to the export title search returns full
+  event records, the same as `find_events_by_title`, most recent first (#41).
+
 ### Helm chart version
 
 `indicoMcp.version` defaults to `"0.0.0"` in the chart's `values.yaml`.
